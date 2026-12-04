@@ -142,8 +142,8 @@ public:
 
 	void MediaFoundationSourceLoop();
 
-	static void OnVideoDataStatic(void *pData, int Size, long long llTimestamp, void *pUserData);
-	void OnVideoData(void *pData, int Size, long long llTimestamp);
+	static void OnVideoDataStatic(const MF_VideoFrame *mfFrame, long long llTimestamp, void *pUserData);
+	void OnVideoData(const MF_VideoFrame *mfFrame, long long llTimestamp);
 };
 
 class PropertiesData {

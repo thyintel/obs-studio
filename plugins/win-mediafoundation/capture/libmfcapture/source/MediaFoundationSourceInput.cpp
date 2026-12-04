@@ -168,7 +168,7 @@ void MediaFoundationSourceInput::OnReactivate()
 	SetActive(true);
 }
 
-void MediaFoundationSourceInput::OnVideoData(void *pData, int Size, long long llTimestamp)
+void MediaFoundationSourceInput::OnVideoData(const MF_VideoFrame *mfFrame, long long llTimestamp)
 {
 	if (firstframe) {
 		QueueAction(MFCapture::Action::RestoreSettings);
@@ -176,18 +176,15 @@ void MediaFoundationSourceInput::OnVideoData(void *pData, int Size, long long ll
 		return;
 	}
 
-	const int cx = videoConfig.cx;
-	const int cyAbs = videoConfig.cyAbs;
-
 	frame.timestamp = static_cast<uint64_t>(llTimestamp * 100);
-	frame.width = videoConfig.cx;
-	frame.height = cyAbs;
+	frame.width = mfFrame->width;
+	frame.height = mfFrame->height;
 	frame.format = VIDEO_FORMAT_BGRA;
-	frame.flip = flip;
+	frame.flip = flip != mfFrame->flip;
 	frame.flags = OBS_SOURCE_FRAME_LINEAR_ALPHA;
 
-	frame.data[0] = static_cast<unsigned char *>(pData);
-	frame.linesize[0] = cx * 4;
+	frame.data[0] = mfFrame->data;
+	frame.linesize[0] = mfFrame->linesize;
 
 	obs_source_output_video2(source, &frame);
 }
@@ -209,12 +206,12 @@ void MediaFoundationSourceInput::SetupBuffering(obs_data_t *settings)
 	obs_source_set_async_decoupled(source, IsDecoupled(videoConfig));
 }
 
-void MediaFoundationSourceInput::OnVideoDataStatic(void *pData, int Size, long long llTimestamp, void *pUserData)
+void MediaFoundationSourceInput::OnVideoDataStatic(const MF_VideoFrame *mfFrame, long long llTimestamp, void *pUserData)
 {
 	MediaFoundationSourceInput *pThis = static_cast<MediaFoundationSourceInput *>(pUserData);
 
 	if (pThis) {
-		pThis->OnVideoData(pData, Size, llTimestamp);
+		pThis->OnVideoData(mfFrame, llTimestamp);
 	}
 }
 

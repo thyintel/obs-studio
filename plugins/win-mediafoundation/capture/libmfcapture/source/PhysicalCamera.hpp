@@ -125,7 +125,7 @@ private:
 	HRESULT SaveSettingsToDefault();
 
 	HRESULT FillSegMask(IMFSample *pSample);
-	HRESULT FillAlphaWithSegMask(DWORD *pData);
+	HRESULT FillAlphaWithSegMask(BYTE *pbScanline0, LONG lStride);
 
 public:
 	PhysicalCamera() = default;
