@@ -359,6 +359,20 @@ HRESULT PhysicalCamera::FillSegMask(IMFSample *pSample)
 	RETURN_IF_FAILED(spMetadataAttri->GetBlob(MF_CAPTURE_METADATA_FRAME_BACKGROUND_MASK, m_pSegMaskBuf, cbBlobSize,
 						  &cbBlobSizeReal));
 
+	// The mask resolution comes from the driver. Check it against the blob, and resizeBilinearAlpha
+	// needs at least 2x2.
+	const size_t cbHeader = offsetof(KSCAMERA_METADATA_BACKGROUNDSEGMENTATIONMASK, MaskData);
+	if (cbBlobSizeReal < cbHeader) {
+		return E_UNEXPECTED;
+	}
+
+	auto *mask = reinterpret_cast<KSCAMERA_METADATA_BACKGROUNDSEGMENTATIONMASK *>(m_pSegMaskBuf);
+	LONG cx = mask->MaskResolution.cx;
+	LONG cy = mask->MaskResolution.cy;
+	if (cx < 2 || cy < 2 || static_cast<UINT64>(cx) * cy > cbBlobSizeReal - cbHeader) {
+		return E_UNEXPECTED;
+	}
+
 	return S_OK;
 }
 
