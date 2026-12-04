@@ -64,13 +64,20 @@ enum MF_COLOR_FORMAT {
 	MF_COLOR_FORMAT_NV12,
 	MF_COLOR_FORMAT_ARGB,
 	MF_COLOR_FORMAT_XRGB,
+	MF_COLOR_FORMAT_YUY2,
+	MF_COLOR_FORMAT_I420,
+	MF_COLOR_FORMAT_P010,
+	// Use the device format where OBS can take it, otherwise decode to NV12.
+	MF_COLOR_FORMAT_NATIVE,
 };
 
 struct MF_VideoFrame {
-	BYTE *data;
-	UINT32 linesize;
+	BYTE *data[4];
+	UINT32 linesize[4];
 	UINT32 width;
 	UINT32 height;
+	MF_COLOR_FORMAT format;
+	bool fullRange;
 	bool flip;
 };
 

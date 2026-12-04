@@ -88,6 +88,8 @@ public:
 	MediaFoundationVideoConfig videoConfig;
 
 	obs_source_frame2 frame;
+	enum video_colorspace colorSpace = VIDEO_CS_DEFAULT;
+	enum video_range_type rangeSetting = VIDEO_RANGE_DEFAULT;
 
 	WinHandle semaphore;
 	WinHandle activated_event;

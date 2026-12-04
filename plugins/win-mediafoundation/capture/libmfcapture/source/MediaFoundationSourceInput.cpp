@@ -168,6 +168,28 @@ void MediaFoundationSourceInput::OnReactivate()
 	SetActive(true);
 }
 
+namespace {
+enum video_format ConvertColorFormat(MF_COLOR_FORMAT format)
+{
+	switch (format) {
+	case MF_COLOR_FORMAT_NV12:
+		return VIDEO_FORMAT_NV12;
+	case MF_COLOR_FORMAT_I420:
+		return VIDEO_FORMAT_I420;
+	case MF_COLOR_FORMAT_YUY2:
+		return VIDEO_FORMAT_YUY2;
+	case MF_COLOR_FORMAT_P010:
+		return VIDEO_FORMAT_P010;
+	case MF_COLOR_FORMAT_ARGB:
+		return VIDEO_FORMAT_BGRA;
+	case MF_COLOR_FORMAT_XRGB:
+		return VIDEO_FORMAT_BGRX;
+	default:
+		return VIDEO_FORMAT_NONE;
+	}
+}
+} // namespace
+
 void MediaFoundationSourceInput::OnVideoData(const MF_VideoFrame *mfFrame, long long llTimestamp)
 {
 	if (firstframe) {
@@ -176,15 +198,35 @@ void MediaFoundationSourceInput::OnVideoData(const MF_VideoFrame *mfFrame, long 
 		return;
 	}
 
+	enum video_format format = ConvertColorFormat(mfFrame->format);
+	if (format == VIDEO_FORMAT_NONE) {
+		return;
+	}
+
+	enum video_range_type range = rangeSetting;
+	if (range == VIDEO_RANGE_DEFAULT) {
+		range = mfFrame->fullRange ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL;
+	}
+
+	if (format != frame.format || range != frame.range) {
+		frame.format = format;
+		frame.range = range;
+		if (!video_format_get_parameters_for_format(colorSpace, range, format, frame.color_matrix,
+							    frame.color_range_min, frame.color_range_max)) {
+			blog(LOG_ERROR, "Failed to get video format parameters for video format %u", format);
+		}
+	}
+
 	frame.timestamp = static_cast<uint64_t>(llTimestamp * 100);
 	frame.width = mfFrame->width;
 	frame.height = mfFrame->height;
-	frame.format = VIDEO_FORMAT_BGRA;
 	frame.flip = flip != mfFrame->flip;
-	frame.flags = OBS_SOURCE_FRAME_LINEAR_ALPHA;
+	frame.flags = format == VIDEO_FORMAT_BGRA ? OBS_SOURCE_FRAME_LINEAR_ALPHA : 0;
 
-	frame.data[0] = mfFrame->data;
-	frame.linesize[0] = mfFrame->linesize;
+	for (size_t i = 0; i < 4; i++) {
+		frame.data[i] = mfFrame->data[i];
+		frame.linesize[i] = mfFrame->linesize[i];
+	}
 
 	obs_source_output_video2(source, &frame);
 }
@@ -289,7 +331,7 @@ bool MediaFoundationSourceInput::UpdateVideoConfig(obs_data_t *settings)
 		}
 		if (SUCCEEDED(hr)) {
 			hr = MF_SetOutputResolution(mfcaptureDevice, w, h, interval,
-						    MF_COLOR_FORMAT::MF_COLOR_FORMAT_ARGB);
+						    MF_COLOR_FORMAT::MF_COLOR_FORMAT_NATIVE);
 			videoConfig.cx = w;
 			videoConfig.cyAbs = h;
 			videoConfig.frameInterval = interval;
@@ -483,14 +525,11 @@ bool MediaFoundationSourceInput::Activate(obs_data_t *settings)
 		trc = VIDEO_TRC_HLG;
 	}
 
-	frame.range = range;
 	frame.trc = trc;
-
-	bool success = video_format_get_parameters_for_format(cs, range, VIDEO_FORMAT_BGRA, frame.color_matrix,
-							      frame.color_range_min, frame.color_range_max);
-	if (!success) {
-		blog(LOG_ERROR, "Failed to get video format parameters for video format %u", cs);
-	}
+	colorSpace = cs;
+	rangeSetting = range;
+	// Format and range come with the first frame, see OnVideoData.
+	frame.format = VIDEO_FORMAT_NONE;
 
 	return true;
 }
