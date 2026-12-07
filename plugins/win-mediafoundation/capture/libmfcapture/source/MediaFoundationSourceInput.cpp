@@ -188,6 +188,18 @@ enum video_format ConvertColorFormat(MF_COLOR_FORMAT format)
 		return VIDEO_FORMAT_NONE;
 	}
 }
+
+enum video_trc GetTransferFunction(enum video_colorspace cs)
+{
+	switch (cs) {
+	case VIDEO_CS_2100_PQ:
+		return VIDEO_TRC_PQ;
+	case VIDEO_CS_2100_HLG:
+		return VIDEO_TRC_HLG;
+	default:
+		return VIDEO_TRC_SRGB;
+	}
+}
 } // namespace
 
 void MediaFoundationSourceInput::OnVideoData(const MF_VideoFrame *mfFrame, long long llTimestamp)
@@ -211,7 +223,15 @@ void MediaFoundationSourceInput::OnVideoData(const MF_VideoFrame *mfFrame, long 
 	if (format != frame.format || range != frame.range) {
 		frame.format = format;
 		frame.range = range;
-		if (!video_format_get_parameters_for_format(colorSpace, range, format, frame.color_matrix,
+
+		// Same default as DirectShow: 10-bit capture is treated as HDR.
+		enum video_colorspace cs = colorSpace;
+		if (cs == VIDEO_CS_DEFAULT && format == VIDEO_FORMAT_P010) {
+			cs = VIDEO_CS_2100_PQ;
+		}
+		frame.trc = GetTransferFunction(cs);
+
+		if (!video_format_get_parameters_for_format(cs, range, format, frame.color_matrix,
 							    frame.color_range_min, frame.color_range_max)) {
 			blog(LOG_ERROR, "Failed to get video format parameters for video format %u", format);
 		}
@@ -507,28 +527,9 @@ bool MediaFoundationSourceInput::Activate(obs_data_t *settings)
 		blog(LOG_WARNING, "%s: Setting video device properties failed", obs_source_get_name(source));
 	}
 
-	const enum video_colorspace cs = GetColorSpace(settings);
-	const enum video_range_type range = GetColorRange(settings);
-
-	enum video_trc trc = VIDEO_TRC_DEFAULT;
-	switch (cs) {
-	case VIDEO_CS_DEFAULT:
-	case VIDEO_CS_601:
-	case VIDEO_CS_709:
-	case VIDEO_CS_SRGB:
-		trc = VIDEO_TRC_SRGB;
-		break;
-	case VIDEO_CS_2100_PQ:
-		trc = VIDEO_TRC_PQ;
-		break;
-	case VIDEO_CS_2100_HLG:
-		trc = VIDEO_TRC_HLG;
-	}
-
-	frame.trc = trc;
-	colorSpace = cs;
-	rangeSetting = range;
-	// Format and range come with the first frame, see OnVideoData.
+	colorSpace = GetColorSpace(settings);
+	rangeSetting = GetColorRange(settings);
+	// Format, range and color space are set with the first frame, see OnVideoData.
 	frame.format = VIDEO_FORMAT_NONE;
 
 	return true;
