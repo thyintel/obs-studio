@@ -268,6 +268,7 @@ HRESULT PhysicalCamera::Stop()
 		m_uiHeight = 0;
 		m_lDefaultStride = 0;
 		m_fmt = MF_COLOR_FORMAT_UNKNOWN;
+		m_fullRange = false;
 
 		if (m_pSegMaskBuf) {
 			delete[] m_pSegMaskBuf;
@@ -297,14 +298,14 @@ HRESULT PhysicalCamera::CreateInstance(PhysicalCamera **ppPhysicalCamera)
 	return S_OK;
 }
 
-void resizeBilinearAlpha(BYTE *mask, int w, int h, DWORD *dest, int w2, int h2)
+void resizeBilinearAlpha(BYTE *mask, int w, int h, BYTE *destScanline0, LONG destStride, int w2, int h2)
 {
 	int A, B, C, D, x, y, index, gray;
 	float x_ratio = ((float)(w - 1)) / w2;
 	float y_ratio = ((float)(h - 1)) / h2;
 	float x_diff, y_diff;
-	int offset = 0;
 	for (int i = 0; i < h2; i++) {
+		DWORD *dest = reinterpret_cast<DWORD *>(destScanline0 + static_cast<ptrdiff_t>(i) * destStride);
 		for (int j = 0; j < w2; j++) {
 			x = (int)(x_ratio * j);
 			y = (int)(y_ratio * i);
@@ -322,9 +323,8 @@ void resizeBilinearAlpha(BYTE *mask, int w, int h, DWORD *dest, int w2, int h2)
 			gray = static_cast<int>(A * (1 - x_diff) * (1 - y_diff) + B * (x_diff) * (1 - y_diff) +
 						C * (y_diff) * (1 - x_diff) + D * (x_diff * y_diff));
 
-			BYTE *destbyte = reinterpret_cast<BYTE *>(&dest[offset]);
+			BYTE *destbyte = reinterpret_cast<BYTE *>(&dest[j]);
 			destbyte[3] = gray;
-			offset++;
 		}
 	}
 }
@@ -360,10 +360,24 @@ HRESULT PhysicalCamera::FillSegMask(IMFSample *pSample)
 	RETURN_IF_FAILED(spMetadataAttri->GetBlob(MF_CAPTURE_METADATA_FRAME_BACKGROUND_MASK, m_pSegMaskBuf, cbBlobSize,
 						  &cbBlobSizeReal));
 
+	// The mask resolution comes from the driver. Check it against the blob, and resizeBilinearAlpha
+	// needs at least 2x2.
+	const size_t cbHeader = offsetof(KSCAMERA_METADATA_BACKGROUNDSEGMENTATIONMASK, MaskData);
+	if (cbBlobSizeReal < cbHeader) {
+		return E_UNEXPECTED;
+	}
+
+	auto *mask = reinterpret_cast<KSCAMERA_METADATA_BACKGROUNDSEGMENTATIONMASK *>(m_pSegMaskBuf);
+	LONG cx = mask->MaskResolution.cx;
+	LONG cy = mask->MaskResolution.cy;
+	if (cx < 2 || cy < 2 || static_cast<UINT64>(cx) * cy > cbBlobSizeReal - cbHeader) {
+		return E_UNEXPECTED;
+	}
+
 	return S_OK;
 }
 
-HRESULT PhysicalCamera::FillAlphaWithSegMask(DWORD *pData)
+HRESULT PhysicalCamera::FillAlphaWithSegMask(BYTE *pbScanline0, LONG lStride)
 {
 	KSCAMERA_METADATA_BACKGROUNDSEGMENTATIONMASK *mask =
 		(KSCAMERA_METADATA_BACKGROUNDSEGMENTATIONMASK *)m_pSegMaskBuf;
@@ -372,10 +386,91 @@ HRESULT PhysicalCamera::FillAlphaWithSegMask(DWORD *pData)
 		return E_FAIL;
 	}
 
-	resizeBilinearAlpha(mask->MaskData, mask->MaskResolution.cx, mask->MaskResolution.cy, pData, m_uiWidth,
-			    m_uiHeight);
+	resizeBilinearAlpha(mask->MaskData, mask->MaskResolution.cx, mask->MaskResolution.cy, pbScanline0, lStride,
+			    m_uiWidth, m_uiHeight);
 
 	return S_OK;
+}
+
+// Fills the frame planes and returns false if the locked buffer is too small for the current format.
+bool PhysicalCamera::GetFramePlanes(BYTE *pbScanline0, LONG lStride, BYTE *pbBufferStart, DWORD cbBufferLength,
+				    MF_VideoFrame &frame)
+{
+	const INT64 width = m_uiWidth;
+	const INT64 height = m_uiHeight;
+	const INT64 length = cbBufferLength;
+	INT64 linesize = abs(static_cast<INT64>(lStride));
+	INT64 offset = pbScanline0 - pbBufferStart;
+
+	frame.width = m_uiWidth;
+	frame.height = m_uiHeight;
+	frame.format = m_fmt;
+	frame.fullRange = m_fullRange;
+
+	if (m_fmt == MF_COLOR_FORMAT_ARGB || m_fmt == MF_COLOR_FORMAT_XRGB) {
+		// Bottom-up RGB has a negative stride and scan line 0 at the end of the buffer.
+		// OBS takes a positive linesize, so pass the lowest row and flip instead.
+		if (lStride < 0) {
+			offset -= linesize * (height - 1);
+		}
+		if (linesize < width * 4 || offset < 0 || offset + linesize * height > length) {
+			return false;
+		}
+
+		frame.data[0] = pbBufferStart + offset;
+		frame.linesize[0] = static_cast<UINT32>(linesize);
+		frame.flip = lStride < 0;
+		return true;
+	}
+
+	// YUV is always top-down.
+	if (lStride <= 0 || offset < 0 || offset >= length) {
+		return false;
+	}
+
+	if (m_fmt == MF_COLOR_FORMAT_YUY2) {
+		if (linesize < width * 2 || offset + linesize * height > length) {
+			return false;
+		}
+		frame.data[0] = pbScanline0;
+		frame.linesize[0] = static_cast<UINT32>(linesize);
+		return true;
+	}
+
+	// Planar formats. Some drivers pad the luma plane, so derive its height from the buffer size.
+	const INT64 minLinesize = m_fmt == MF_COLOR_FORMAT_P010 ? width * 2 : width;
+	const INT64 rows = (length - offset) / linesize;
+	const INT64 lumaRows = rows * 2 / 3;
+	if (linesize < minLinesize || lumaRows < height) {
+		return false;
+	}
+
+	frame.data[0] = pbScanline0;
+	frame.linesize[0] = static_cast<UINT32>(linesize);
+
+	if (m_fmt == MF_COLOR_FORMAT_I420) {
+		const INT64 chromaLinesize = linesize / 2;
+		const INT64 chromaPlaneSize = chromaLinesize * (lumaRows / 2);
+		if (offset + linesize * lumaRows + chromaPlaneSize * 2 > length) {
+			return false;
+		}
+		frame.data[1] = pbScanline0 + linesize * lumaRows;
+		frame.data[2] = frame.data[1] + chromaPlaneSize;
+		frame.linesize[1] = static_cast<UINT32>(chromaLinesize);
+		frame.linesize[2] = static_cast<UINT32>(chromaLinesize);
+		return true;
+	}
+
+	if (m_fmt == MF_COLOR_FORMAT_NV12 || m_fmt == MF_COLOR_FORMAT_P010) {
+		if (offset + linesize * (lumaRows + height / 2) > length) {
+			return false;
+		}
+		frame.data[1] = pbScanline0 + linesize * lumaRows;
+		frame.linesize[1] = static_cast<UINT32>(linesize);
+		return true;
+	}
+
+	return false;
 }
 
 HRESULT PhysicalCamera::OnReadSample(HRESULT hrStatus, DWORD dwPhyStrmIndex, DWORD dwStreamFlags, LONGLONG llTimestamp,
@@ -404,24 +499,21 @@ HRESULT PhysicalCamera::OnReadSample(HRESULT hrStatus, DWORD dwPhyStrmIndex, DWO
 			VideoBufferLock buffer(spBuffer.get());
 
 			LONG lStride = 0;
-			BYTE *pbScanline0 = NULL;
+			BYTE *pbScanline0 = nullptr;
+			BYTE *pbBufferStart = nullptr;
+			DWORD cbBufferLength = 0;
 
-			BYTE *pBufferOut = nullptr;
-			RETURN_IF_FAILED(buffer.LockBuffer(m_lDefaultStride, m_uiHeight, &pbScanline0, &lStride));
+			RETURN_IF_FAILED(buffer.LockBuffer(m_lDefaultStride, m_uiHeight, &pbScanline0, &lStride,
+							   &pbBufferStart, &cbBufferLength));
 
-			pBufferOut = pbScanline0;
-
-			int bufSize = 0;
-			if (m_fmt == MF_COLOR_FORMAT_NV12) {
-				bufSize = m_uiWidth * m_uiHeight * 3 / 2;
-			} else if (m_fmt == MF_COLOR_FORMAT_ARGB || m_fmt == MF_COLOR_FORMAT_XRGB) {
-				bufSize = m_uiWidth * m_uiHeight * 4;
-				if (bHasMask && m_transparent) {
-					FillAlphaWithSegMask((DWORD *)pBufferOut);
+			MF_VideoFrame frame = {};
+			if (GetFramePlanes(pbScanline0, lStride, pbBufferStart, cbBufferLength, frame)) {
+				if (bHasMask && m_transparent && m_fmt == MF_COLOR_FORMAT_ARGB) {
+					FillAlphaWithSegMask(pbScanline0, lStride);
 				}
-			}
 
-			m_cbVideoData(pBufferOut, bufSize, llTimestamp, m_pUserData);
+				m_cbVideoData(&frame, llTimestamp, m_pUserData);
+			}
 		}
 	}
 
@@ -547,7 +639,7 @@ HRESULT FindMatchingMediaType(IMFMediaType *pType, IMFMediaTypeHandler *pPhyHand
 		RETURN_IF_FAILED(MFGetAttributeRatio(spPhyType.get(), MF_MT_FRAME_RATE, &frameRate.numerator,
 						     &frameRate.denominator));
 
-		if (frameRate.numerator != requestedFrameRate.numerator &&
+		if (frameRate.numerator != requestedFrameRate.numerator ||
 		    frameRate.denominator != requestedFrameRate.denominator) {
 			spPhyType.reset();
 			continue;
@@ -613,7 +705,7 @@ HRESULT CheckCompressedMediaType(IMFMediaTypeHandler *pPhyHandler, bool &bHasMjp
 		if (subType == MFVideoFormat_MJPG) {
 			bHasMjpgType = true;
 		} else if (subType == MFVideoFormat_H264) {
-			bHasMjpgType = true;
+			bHasH264Type = true;
 		}
 
 		spPhyType.reset();
@@ -621,6 +713,48 @@ HRESULT CheckCompressedMediaType(IMFMediaTypeHandler *pPhyHandler, bool &bHasMjp
 
 	return S_OK;
 }
+
+namespace {
+// Frame Server marks NV12 types it decodes from MJPG itself. This attribute is not in the SDK headers.
+const GUID MF_MT_FSSourceTypeDecoded = {0xea031a62, 0x8bbb, 0x43c5, {0xb5, 0xc4, 0x57, 0x2d, 0x2d, 0x23, 0x1c, 0x18}};
+
+bool IsFrameServerDecoded(IMFMediaType *pType)
+{
+	return MFGetAttributeUINT32(pType, MF_MT_FSSourceTypeDecoded, FALSE) != FALSE;
+}
+
+// Lower is better. Uncompressed formats first, so OBS gets frames without decoding.
+int SubtypeRank(IMFMediaType *pType)
+{
+	GUID subType = GUID_NULL;
+	if (FAILED(pType->GetGUID(MF_MT_SUBTYPE, &subType))) {
+		return INT_MAX;
+	}
+
+	if (subType == MFVideoFormat_NV12) {
+		return IsFrameServerDecoded(pType) ? 4 : 0;
+	}
+	if (subType == MFVideoFormat_YUY2) {
+		return 1;
+	}
+	if (subType == MFVideoFormat_I420) {
+		return 2;
+	}
+	if (subType == MFVideoFormat_MJPG) {
+		return 3;
+	}
+	if (subType == MFVideoFormat_RGB32 || subType == MFVideoFormat_ARGB32) {
+		return 5;
+	}
+	if (subType == MFVideoFormat_P010) {
+		return 6;
+	}
+	if (subType == MFVideoFormat_H264) {
+		return 7;
+	}
+	return 100;
+}
+} // namespace
 
 HRESULT PhysicalCamera::FindMatchingNativeMediaType(DWORD dwPhyStrmIndex, UINT32 uiWidth, UINT32 uiHeight,
 						    UINT32 uiFpsN, UINT32 uiFpsD, IMFMediaType **ppMatchingType)
@@ -658,6 +792,7 @@ HRESULT PhysicalCamera::FindMatchingNativeMediaType(DWORD dwPhyStrmIndex, UINT32
 	wil::com_ptr_nothrow<IMFMediaType> spPhyType = nullptr;
 
 	double maxFramesPerSecond = -1.0;
+	int bestRank = INT_MAX;
 	FrameRate frameRate = {0};
 	FrameSize frameSize = {0};
 
@@ -675,23 +810,23 @@ HRESULT PhysicalCamera::FindMatchingNativeMediaType(DWORD dwPhyStrmIndex, UINT32
 			MFGetAttributeSize(spPhyType.get(), MF_MT_FRAME_SIZE, &frameSize.width, &frameSize.height));
 
 		if (frameSize.width == uiWidth && frameSize.height == uiHeight) {
+			double frameRateValue =
+				static_cast<double>(frameRate.numerator) / static_cast<double>(frameRate.denominator);
+			int rank = SubtypeRank(spPhyType.get());
+
+			bool better = false;
 			if (llInterval == 0) {
-				double frameRateValue = static_cast<double>(frameRate.numerator) /
-							static_cast<double>(frameRate.denominator);
-				if (frameRateValue > maxFramesPerSecond) {
-					spMatchingPhyType = nullptr;
-					spMatchingPhyType = spPhyType;
-					maxFramesPerSecond = frameRateValue;
-				}
+				better = frameRateValue > maxFramesPerSecond + 0.01 ||
+					 (fabs(frameRateValue - maxFramesPerSecond) <= 0.01 && rank < bestRank);
 			} else {
-				double frameRateValue = static_cast<double>(frameRate.numerator) /
-							static_cast<double>(frameRate.denominator);
 				double fps = kTimeUnitsPerSecond / (double)llInterval;
-				if (fabs(fps - frameRateValue) < 0.1) {
-					spMatchingPhyType = nullptr;
-					spMatchingPhyType = spPhyType;
-					break;
-				}
+				better = fabs(fps - frameRateValue) < 0.1 && rank < bestRank;
+			}
+
+			if (better) {
+				spMatchingPhyType = spPhyType;
+				maxFramesPerSecond = frameRateValue;
+				bestRank = rank;
 			}
 		}
 
@@ -779,21 +914,39 @@ HRESULT CreateMediaTypeFrom(IMFMediaType *pType, MF_COLOR_FORMAT fmt, IMFMediaTy
 	UINT32 uiFpsN, uiFpsD;
 	RETURN_IF_FAILED(MFGetAttributeRatio(spTypeClone.get(), MF_MT_FRAME_RATE, &uiFpsN, &uiFpsD));
 
-	uint32_t bitrate;
 	GUID mffmt = GUID_NULL;
+	double bitsPerPixel = 0.0;
 
-	if (fmt == MF_COLOR_FORMAT::MF_COLOR_FORMAT_NV12) {
+	switch (fmt) {
+	case MF_COLOR_FORMAT_NV12:
 		mffmt = MFVideoFormat_NV12;
-		bitrate = (uint32_t)(uiHeight * 1.5 * uiWidth * 8 * uiFpsN / uiFpsD);
-	} else if (fmt == MF_COLOR_FORMAT::MF_COLOR_FORMAT_ARGB) {
+		bitsPerPixel = 12.0;
+		break;
+	case MF_COLOR_FORMAT_I420:
+		mffmt = MFVideoFormat_I420;
+		bitsPerPixel = 12.0;
+		break;
+	case MF_COLOR_FORMAT_YUY2:
+		mffmt = MFVideoFormat_YUY2;
+		bitsPerPixel = 16.0;
+		break;
+	case MF_COLOR_FORMAT_P010:
+		mffmt = MFVideoFormat_P010;
+		bitsPerPixel = 24.0;
+		break;
+	case MF_COLOR_FORMAT_ARGB:
 		mffmt = MFVideoFormat_ARGB32;
-		bitrate = (uint32_t)(uiHeight * uiWidth * 8 * 4 * uiFpsN / uiFpsD);
-	} else if (fmt == MF_COLOR_FORMAT::MF_COLOR_FORMAT_XRGB) {
+		bitsPerPixel = 32.0;
+		break;
+	case MF_COLOR_FORMAT_XRGB:
 		mffmt = MFVideoFormat_RGB32;
-		bitrate = (uint32_t)(uiHeight * uiWidth * 8 * 4 * uiFpsN / uiFpsD);
-	} else {
+		bitsPerPixel = 32.0;
+		break;
+	default:
 		return E_INVALIDARG;
 	}
+
+	uint32_t bitrate = (uint32_t)(uiWidth * uiHeight * bitsPerPixel * uiFpsN / uiFpsD);
 
 	RETURN_IF_FAILED(spTypeClone->SetGUID(MF_MT_SUBTYPE, mffmt));
 	RETURN_IF_FAILED(spTypeClone->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
@@ -806,6 +959,47 @@ HRESULT CreateMediaTypeFrom(IMFMediaType *pType, MF_COLOR_FORMAT fmt, IMFMediaTy
 
 	return S_OK;
 }
+
+namespace {
+// Formats OBS takes directly. Everything else, like MJPG and H264, is decoded to NV12 by the source reader.
+MF_COLOR_FORMAT NativeColorFormat(const GUID &subType)
+{
+	if (subType == MFVideoFormat_YUY2) {
+		return MF_COLOR_FORMAT_YUY2;
+	}
+	if (subType == MFVideoFormat_I420) {
+		return MF_COLOR_FORMAT_I420;
+	}
+	if (subType == MFVideoFormat_P010) {
+		return MF_COLOR_FORMAT_P010;
+	}
+	if (subType == MFVideoFormat_RGB32) {
+		return MF_COLOR_FORMAT_XRGB;
+	}
+	if (subType == MFVideoFormat_ARGB32) {
+		return MF_COLOR_FORMAT_ARGB;
+	}
+	return MF_COLOR_FORMAT_NV12;
+}
+
+bool IsFullRange(IMFMediaType *pNativeType, const GUID &nativeSubtype, MF_COLOR_FORMAT outputFormat)
+{
+	if (outputFormat == MF_COLOR_FORMAT_ARGB || outputFormat == MF_COLOR_FORMAT_XRGB) {
+		return true;
+	}
+
+	UINT32 range = MFGetAttributeUINT32(pNativeType, MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_Unknown);
+	if (range == MFNominalRange_0_255) {
+		return true;
+	}
+	if (range == MFNominalRange_16_235) {
+		return false;
+	}
+
+	// JPEG is full range, also when Frame Server decodes it to NV12.
+	return nativeSubtype == MFVideoFormat_MJPG || IsFrameServerDecoded(pNativeType);
+}
+} // namespace
 
 HRESULT GetDefaultStride(IMFMediaType *pType, LONG *plStride)
 {
@@ -836,6 +1030,20 @@ HRESULT PhysicalCamera::SetOutputResolution(DWORD dwPhyStrmIndex, UINT32 uiWidth
 	wil::com_ptr_nothrow<IMFMediaType> spMatchingType = nullptr;
 
 	RETURN_IF_FAILED(FindMatchingNativeMediaType(dwPhyStrmIndex, uiWidth, uiHeight, llInterval, &spMatchingType));
+
+	GUID nativeSubtype = GUID_NULL;
+	RETURN_IF_FAILED(spMatchingType->GetGUID(MF_MT_SUBTYPE, &nativeSubtype));
+
+	if (fmt == MF_COLOR_FORMAT_NATIVE) {
+		// The segmentation mask is written into the alpha channel, so those cameras keep ARGB.
+		if (SupportsBackgroundSegmentation()) {
+			fmt = MF_COLOR_FORMAT_ARGB;
+		} else {
+			fmt = NativeColorFormat(nativeSubtype);
+		}
+	}
+
+	m_fullRange = IsFullRange(spMatchingType.get(), nativeSubtype, fmt);
 
 	wil::com_ptr_nothrow<IMFMediaType> spOutputType = nullptr;
 	RETURN_IF_FAILED(CreateMediaTypeFrom(spMatchingType.get(), fmt, &spOutputType));
@@ -894,6 +1102,18 @@ HRESULT PhysicalCamera::GetCurrentStreamInformation(DWORD dwPhyStrmIndex, Stream
 
 	printf("%s, End\n", __FUNCSIG__);
 	return S_OK;
+}
+
+bool PhysicalCamera::SupportsBackgroundSegmentation()
+{
+	if (!m_spExtController) {
+		return false;
+	}
+
+	wil::com_ptr_nothrow<IMFExtendedCameraControl> spExtControl;
+	return SUCCEEDED(m_spExtController->GetExtendedCameraControl(
+		KSCAMERA_EXTENDEDPROP_FILTERSCOPE, KSPROPERTY_CAMERACONTROL_EXTENDED_BACKGROUNDSEGMENTATION,
+		&spExtControl));
 }
 
 HRESULT PhysicalCamera::SetBlur(bool blur, bool shallowFocus, bool mask)

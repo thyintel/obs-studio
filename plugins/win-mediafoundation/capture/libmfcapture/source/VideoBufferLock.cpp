@@ -58,15 +58,18 @@ public:
 
 	~VideoBufferLock() { UnlockBuffer(); }
 
-	HRESULT LockBuffer(LONG lDefaultStride, DWORD dwHeightInPixels, BYTE **ppbScanLine0, LONG *plStride)
+	HRESULT LockBuffer(LONG lDefaultStride, DWORD dwHeightInPixels, BYTE **ppbScanLine0, LONG *plStride,
+			   BYTE **ppbBufferStart, DWORD *pcbBufferLength)
 	{
 		HRESULT hr = S_OK;
 		if (m_sp2DBuffer) {
-			hr = m_sp2DBuffer->Lock2D(ppbScanLine0, plStride);
+			hr = m_sp2DBuffer->Lock2DSize(MF2DBuffer_LockFlags_ReadWrite, ppbScanLine0, plStride,
+						      ppbBufferStart, pcbBufferLength);
 		} else {
 			BYTE *pData = NULL;
-			hr = m_spBuffer->Lock(&pData, NULL, NULL);
+			hr = m_spBuffer->Lock(&pData, NULL, pcbBufferLength);
 			if (SUCCEEDED(hr)) {
+				*ppbBufferStart = pData;
 				*plStride = lDefaultStride;
 				if (lDefaultStride < 0) {
 					*ppbScanLine0 = pData + abs(lDefaultStride) * (dwHeightInPixels - 1);
@@ -94,7 +97,7 @@ public:
 
 private:
 	wil::com_ptr_nothrow<IMFMediaBuffer> m_spBuffer;
-	wil::com_ptr_nothrow<IMF2DBuffer> m_sp2DBuffer;
+	wil::com_ptr_nothrow<IMF2DBuffer2> m_sp2DBuffer;
 
 	BOOL m_bLocked = FALSE;
 };

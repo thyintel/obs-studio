@@ -64,10 +64,25 @@ enum MF_COLOR_FORMAT {
 	MF_COLOR_FORMAT_NV12,
 	MF_COLOR_FORMAT_ARGB,
 	MF_COLOR_FORMAT_XRGB,
+	MF_COLOR_FORMAT_YUY2,
+	MF_COLOR_FORMAT_I420,
+	MF_COLOR_FORMAT_P010,
+	// Use the device format where OBS can take it, otherwise decode to NV12.
+	MF_COLOR_FORMAT_NATIVE,
+};
+
+struct MF_VideoFrame {
+	BYTE *data[4];
+	UINT32 linesize[4];
+	UINT32 width;
+	UINT32 height;
+	MF_COLOR_FORMAT format;
+	bool fullRange;
+	bool flip;
 };
 
 typedef HANDLE CAPTURE_DEVICE_HANDLE;
-typedef void (*MF_VideoDataCallback)(void *pData, int Size, long long llTimestamp, void *pUserData);
+typedef void (*MF_VideoDataCallback)(const struct MF_VideoFrame *frame, long long llTimestamp, void *pUserData);
 typedef void (*MF_EnumerateCameraCallback)(const wchar_t *Name, const wchar_t *DevId, void *pUserData);
 typedef void (*MF_EnumerateStreamCapabilitiesCallback)(UINT32 Width, UINT32 Height, UINT32 FpsN, UINT32 FpsD,
 						       void *pUserData);

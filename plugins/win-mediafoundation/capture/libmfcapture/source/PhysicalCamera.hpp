@@ -96,6 +96,7 @@ private:
 	void *m_pUserData = nullptr;
 
 	MF_COLOR_FORMAT m_fmt = MF_COLOR_FORMAT_UNKNOWN;
+	bool m_fullRange = false;
 	UINT32 m_uiWidth = 0;
 	UINT32 m_uiHeight = 0;
 	LONG m_lDefaultStride = 0;
@@ -125,7 +126,11 @@ private:
 	HRESULT SaveSettingsToDefault();
 
 	HRESULT FillSegMask(IMFSample *pSample);
-	HRESULT FillAlphaWithSegMask(DWORD *pData);
+	HRESULT FillAlphaWithSegMask(BYTE *pbScanline0, LONG lStride);
+
+	bool SupportsBackgroundSegmentation();
+	bool GetFramePlanes(BYTE *pbScanline0, LONG lStride, BYTE *pbBufferStart, DWORD cbBufferLength,
+			    MF_VideoFrame &frame);
 
 public:
 	PhysicalCamera() = default;
