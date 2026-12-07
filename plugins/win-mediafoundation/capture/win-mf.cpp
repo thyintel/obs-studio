@@ -58,12 +58,14 @@ SOFTWARE
 #define TEXT_FPS_MATCHING obs_module_text("FPS.Matching")
 #define TEXT_FPS_HIGHEST obs_module_text("FPS.Highest")
 #define TEXT_RESOLUTION obs_module_text("Resolution")
+#define TEXT_VIDEO_FORMAT obs_module_text("VideoFormat")
+#define TEXT_FORMAT_UNKNOWN obs_module_text("VideoFormat.Unknown")
+#define TEXT_FORMAT_DECODED obs_module_text("VideoFormat.Decoded")
 #define TEXT_BUFFERING obs_module_text("Buffering")
 #define TEXT_BUFFERING_AUTO obs_module_text("Buffering.AutoDetect")
 #define TEXT_BUFFERING_ON obs_module_text("Buffering.Enable")
 #define TEXT_BUFFERING_OFF obs_module_text("Buffering.Disable")
 #define TEXT_FLIP_IMAGE obs_module_text("FlipVertically")
-#define TEXT_AUTOROTATION obs_module_text("Autorotation")
 #define TEXT_ACTIVATE obs_module_text("Activate")
 #define TEXT_DEACTIVATE obs_module_text("Deactivate")
 #define TEXT_COLOR_SPACE obs_module_text("ColorSpace")
@@ -120,6 +122,32 @@ const FPSFormat validFPSFormats[] = {
 	{"3", MAKE_MEDIAFOUNDATION_FPS(3)},
 	{"2", MAKE_MEDIAFOUNDATION_FPS(2)},
 	{"1", MAKE_MEDIAFOUNDATION_FPS(1)},
+};
+
+struct VideoFormatName {
+	MF_VIDEO_FORMAT format;
+	const char *name;
+};
+
+const VideoFormatName videoFormatNames[] = {
+	// autoselect format
+	{MF_VIDEO_FORMAT_ANY, "VideoFormat.Any"},
+
+	// raw formats
+	{MF_VIDEO_FORMAT_ARGB, "ARGB"},
+	{MF_VIDEO_FORMAT_XRGB, "XRGB"},
+
+	// planar YUV formats
+	{MF_VIDEO_FORMAT_I420, "I420"},
+	{MF_VIDEO_FORMAT_NV12, "NV12"},
+	{MF_VIDEO_FORMAT_P010, "P010"},
+
+	// packed YUV formats
+	{MF_VIDEO_FORMAT_YUY2, "YUY2"},
+
+	// encoded formats
+	{MF_VIDEO_FORMAT_MJPEG, "MJPEG"},
+	{MF_VIDEO_FORMAT_H264, "H264"},
 };
 
 class Resolution {
@@ -275,10 +303,10 @@ void GetMediaFoundationSourceDefaults(obs_data_t *settings)
 {
 	obs_data_set_default_int(settings, MFCapture::kFrameInterval.data(), MFCapture::kFpsMatching);
 	obs_data_set_default_int(settings, MFCapture::kResType.data(), MFCapture::ResTypePreferred);
+	obs_data_set_default_int(settings, MFCapture::kVideoFormat.data(), MF_VIDEO_FORMAT_ANY);
 	obs_data_set_default_bool(settings, "active", true);
 	obs_data_set_default_string(settings, MFCapture::kColorSpace.data(), "default");
 	obs_data_set_default_string(settings, MFCapture::kColorRange.data(), "default");
-	obs_data_set_default_bool(settings, MFCapture::kAutoRotation.data(), true);
 }
 
 void InsertResolution(std::vector<Resolution> &resolutions, int cx, int cy)
@@ -490,6 +518,9 @@ bool ResTypeChanged(obs_properties_t *props, obs_property_t *p, obs_data_t *sett
 	p = obs_properties_get(props, MFCapture::kFrameInterval.data());
 	obs_property_set_enabled(p, enabled);
 
+	p = obs_properties_get(props, MFCapture::kVideoFormat.data());
+	obs_property_set_enabled(p, enabled);
+
 	if (val == MFCapture::ResTypeCustom) {
 		p = obs_properties_get(props, MFCapture::kResolution.data());
 		DeviceResolutionChanged(props, p, settings);
@@ -525,8 +556,8 @@ DStr GetFPSName(long long interval)
 	return name;
 }
 
-void UpdateFPS(MediaFoundationVideoDevice &device, long long interval, MFCapture::FrameSize size,
-	       obs_properties_t *props)
+void UpdateFPS(MediaFoundationVideoDevice &device, MF_VIDEO_FORMAT format, long long interval,
+	       MFCapture::FrameSize size, obs_properties_t *props)
 {
 	obs_property_t *list = obs_properties_get(props, MFCapture::kFrameInterval.data());
 
@@ -541,7 +572,8 @@ void UpdateFPS(MediaFoundationVideoDevice &device, long long interval, MFCapture
 
 		bool available = false;
 		for (const MediaFoundationVideoInfo &cap : device.caps) {
-			if (ResolutionAvailable(cap, size) && FrameRateAvailable(cap, format_interval)) {
+			if (ResolutionAvailable(cap, size) && FrameRateAvailable(cap, format_interval) &&
+			    VideoFormatAvailable(cap, format)) {
 				available = true;
 				break;
 			}
@@ -598,6 +630,80 @@ bool UpdateFPS(long long interval, obs_property_t *list)
 	return true;
 }
 
+void UpdateVideoFormats(MediaFoundationVideoDevice &device, MF_VIDEO_FORMAT selectedFormat, MFCapture::FrameSize size,
+			long long interval, obs_properties_t *props)
+{
+	std::set<MF_VIDEO_FORMAT> formats = {MF_VIDEO_FORMAT_ANY};
+	for (const MediaFoundationVideoInfo &cap : device.caps) {
+		if (ResolutionAvailable(cap, size) && FrameRateAvailable(cap, interval)) {
+			formats.insert(cap.format);
+		}
+	}
+
+	obs_property_t *list = obs_properties_get(props, MFCapture::kVideoFormat.data());
+	obs_property_list_clear(list);
+
+	bool formatAdded = false;
+	auto addFormat = [&](MF_VIDEO_FORMAT format) {
+		bool available = formats.find(format) != formats.end();
+
+		if (!available && format != selectedFormat) {
+			return;
+		}
+
+		if (format == selectedFormat) {
+			formatAdded = true;
+		}
+
+		size_t idx = obs_property_list_add_int(list, GetVideoFormatName(format), format);
+		obs_property_list_item_disable(list, idx, !available);
+	};
+
+	for (const VideoFormatName &format : videoFormatNames) {
+		addFormat(format.format);
+		if (format.format != MF_VIDEO_FORMAT_ANY) {
+			addFormat(static_cast<MF_VIDEO_FORMAT>(format.format | MF_VIDEO_FORMAT_DECODED));
+		}
+	}
+
+	if (formatAdded) {
+		return;
+	}
+
+	size_t idx = obs_property_list_add_int(list, GetVideoFormatName(selectedFormat), selectedFormat);
+	obs_property_list_item_disable(list, idx, true);
+}
+
+bool UpdateVideoFormats(MF_VIDEO_FORMAT format, obs_property_t *list)
+{
+	size_t size = obs_property_list_item_count(list);
+	DStr name;
+
+	for (size_t i = 0; i < size; i++) {
+		if (obs_property_list_item_int(list, i) != format) {
+			continue;
+		}
+
+		if (size == 1) {
+			return false;
+		}
+
+		dstr_cat(name, obs_property_list_item_name(list, i));
+		break;
+	}
+
+	obs_property_list_clear(list);
+
+	if (!name->len) {
+		name = GetVideoFormatName(format);
+	}
+
+	obs_property_list_add_int(list, name, format);
+	obs_property_list_item_disable(list, 0, true);
+
+	return true;
+}
+
 bool DeviceIntervalChanged(obs_properties_t *props, obs_property_t *p, obs_data_t *settings)
 {
 	long long val = obs_data_get_int(settings, MFCapture::kFrameInterval.data());
@@ -612,7 +718,8 @@ bool DeviceIntervalChanged(obs_properties_t *props, obs_property_t *p, obs_data_
 
 	MFCapture::FrameSize size = {0};
 	if (!DetermineResolution(size, settings, device)) {
-		UpdateFPS(device, 0, size, props);
+		UpdateVideoFormats(device, MF_VIDEO_FORMAT_ANY, size, 0, props);
+		UpdateFPS(device, MF_VIDEO_FORMAT_ANY, 0, size, props);
 		return true;
 	}
 
@@ -621,12 +728,43 @@ bool DeviceIntervalChanged(obs_properties_t *props, obs_property_t *p, obs_data_
 		return true;
 	}
 
+	auto format = static_cast<MF_VIDEO_FORMAT>(obs_data_get_int(settings, MFCapture::kVideoFormat.data()));
+
+	// With "Match Output FPS", list all formats. The closest frame rate is picked on activation.
+	UpdateVideoFormats(device, format, size, val, props);
+
 	if (val == MFCapture::kFpsMatching) {
 		val = GetOBSFPS();
 	}
 
-	UpdateFPS(device, val, size, props);
+	UpdateFPS(device, format, val, size, props);
 
+	return true;
+}
+
+bool VideoFormatChanged(obs_properties_t *props, obs_property_t *p, obs_data_t *settings)
+{
+	PropertiesData *data = static_cast<PropertiesData *>(obs_properties_get_param(props));
+	const char *id = obs_data_get_string(settings, MFCapture::kVideoDeviceId.data());
+	MediaFoundationVideoDevice device;
+
+	auto format = static_cast<MF_VIDEO_FORMAT>(obs_data_get_int(settings, MFCapture::kVideoFormat.data()));
+
+	if (!data->GetDevice(device, id)) {
+		return UpdateVideoFormats(format, p);
+	}
+
+	MFCapture::FrameSize size = {0};
+	if (!DetermineResolution(size, settings, device)) {
+		UpdateVideoFormats(device, MF_VIDEO_FORMAT_ANY, size, 0, props);
+		UpdateFPS(device, MF_VIDEO_FORMAT_ANY, 0, size, props);
+		return true;
+	}
+
+	long long interval = obs_data_get_int(settings, MFCapture::kFrameInterval.data());
+
+	UpdateVideoFormats(device, format, size, interval, props);
+	UpdateFPS(device, format, interval, size, props);
 	return true;
 }
 
@@ -710,6 +848,34 @@ bool FrameRateAvailable(const MediaFoundationVideoInfo &cap, long long interval)
 	return interval == MFCapture::kFpsHighest || interval == MFCapture::kFpsMatching ||
 	       between(cap.minInterval - DEVICE_INTERVAL_DIFF_LIMIT, interval,
 		       cap.maxInterval + DEVICE_INTERVAL_DIFF_LIMIT);
+}
+
+bool VideoFormatAvailable(const MediaFoundationVideoInfo &cap, MF_VIDEO_FORMAT format)
+{
+	return format == MF_VIDEO_FORMAT_ANY || cap.format == format;
+}
+
+DStr GetVideoFormatName(MF_VIDEO_FORMAT format)
+{
+	DStr name;
+
+	if (format & MF_VIDEO_FORMAT_DECODED) {
+		DStr base = GetVideoFormatName(static_cast<MF_VIDEO_FORMAT>(format & ~MF_VIDEO_FORMAT_DECODED));
+		dstr_cat(name, TEXT_FORMAT_DECODED);
+		dstr_replace(name, "%1", base->array);
+		return name;
+	}
+
+	for (const VideoFormatName &entry : videoFormatNames) {
+		if (entry.format == format) {
+			dstr_cat(name, obs_module_text(entry.name));
+			return name;
+		}
+	}
+
+	dstr_cat(name, TEXT_FORMAT_UNKNOWN);
+	dstr_replace(name, "%1", std::to_string(static_cast<int>(format)).c_str());
+	return name;
 }
 
 bool ResolutionValid(const std::string &res, MFCapture::FrameSize &size)
@@ -855,11 +1021,31 @@ obs_properties_t *GetMediaFoundationSourceProperties(void *obj)
 
 	obs_property_set_modified_callback(p, DeviceIntervalChanged);
 
+	p = obs_properties_add_list(ppts, MFCapture::kVideoFormat.data(), TEXT_VIDEO_FORMAT, OBS_COMBO_TYPE_LIST,
+				    OBS_COMBO_FORMAT_INT);
+
+	obs_property_set_modified_callback(p, VideoFormatChanged);
+
+	p = obs_properties_add_list(ppts, MFCapture::kColorSpace.data(), TEXT_COLOR_SPACE, OBS_COMBO_TYPE_LIST,
+				    OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(p, TEXT_COLOR_DEFAULT, "default");
+	obs_property_list_add_string(p, TEXT_COLOR_709, "709");
+	obs_property_list_add_string(p, TEXT_COLOR_601, "601");
+	obs_property_list_add_string(p, TEXT_COLOR_2100PQ, "2100PQ");
+	obs_property_list_add_string(p, TEXT_COLOR_2100HLG, "2100HLG");
+
 	p = obs_properties_add_list(ppts, MFCapture::kColorRange.data(), TEXT_COLOR_RANGE, OBS_COMBO_TYPE_LIST,
 				    OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(p, TEXT_RANGE_DEFAULT, "default");
 	obs_property_list_add_string(p, TEXT_RANGE_PARTIAL, "partial");
 	obs_property_list_add_string(p, TEXT_RANGE_FULL, "full");
+
+	p = obs_properties_add_list(ppts, MFCapture::kBufferingVal.data(), TEXT_BUFFERING, OBS_COMBO_TYPE_LIST,
+				    OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(p, TEXT_BUFFERING_AUTO, static_cast<int64_t>(MFCapture::BufferingType::Auto));
+	obs_property_list_add_int(p, TEXT_BUFFERING_ON, static_cast<int64_t>(MFCapture::BufferingType::On));
+	obs_property_list_add_int(p, TEXT_BUFFERING_OFF, static_cast<int64_t>(MFCapture::BufferingType::Off));
+	obs_property_set_long_description(p, obs_module_text("Buffering.ToolTip"));
 
 	obs_properties_add_bool(ppts, MFCapture::kFlipImage.data(), TEXT_FLIP_IMAGE);
 

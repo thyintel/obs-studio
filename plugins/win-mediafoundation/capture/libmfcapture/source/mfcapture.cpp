@@ -112,7 +112,7 @@ MFCAPTURE_EXPORTS HRESULT MF_EnumerateStreamCapabilities(CAPTURE_DEVICE_HANDLE d
 
 	for (auto &cap : caplist) {
 		if (cb) {
-			cb(cap.uiWidth, cap.uiHeight, cap.uiFpsN, cap.uiFpsD, pUserData);
+			cb(cap.uiWidth, cap.uiHeight, cap.uiFpsN, cap.uiFpsD, cap.format, pUserData);
 		}
 	}
 
@@ -120,14 +120,25 @@ MFCAPTURE_EXPORTS HRESULT MF_EnumerateStreamCapabilities(CAPTURE_DEVICE_HANDLE d
 }
 
 MFCAPTURE_EXPORTS HRESULT MF_SetOutputResolution(CAPTURE_DEVICE_HANDLE deviceHandle, UINT32 uiWidth, UINT32 uiHeight,
-						 LONGLONG llInterval, MF_COLOR_FORMAT fmt)
+						 LONGLONG llInterval, MF_VIDEO_FORMAT videoFormat, MF_COLOR_FORMAT fmt)
 {
 	PhysicalCamera *camera = static_cast<PhysicalCamera *>(deviceHandle);
 	if (!camera) {
 		return E_INVALIDARG;
 	}
 
-	return camera->SetOutputResolution(0, uiWidth, uiHeight, llInterval, fmt);
+	return camera->SetOutputResolution(0, uiWidth, uiHeight, llInterval, videoFormat, fmt);
+}
+
+MFCAPTURE_EXPORTS HRESULT MF_GetVideoFormat(CAPTURE_DEVICE_HANDLE deviceHandle, MF_VIDEO_FORMAT *videoFormat)
+{
+	PhysicalCamera *camera = static_cast<PhysicalCamera *>(deviceHandle);
+	if (!camera || !videoFormat) {
+		return E_INVALIDARG;
+	}
+
+	*videoFormat = camera->GetVideoFormat();
+	return S_OK;
 }
 
 MFCAPTURE_EXPORTS HRESULT MF_GetOutputResolution(CAPTURE_DEVICE_HANDLE deviceHandle, UINT32 *uiWidth, UINT32 *uiHeight,

@@ -60,6 +60,7 @@ struct StreamInformation {
 	UINT32 uiFpsN;
 	UINT32 uiFpsD;
 	GUID guidSubtype;
+	MF_VIDEO_FORMAT format = MF_VIDEO_FORMAT_UNKNOWN;
 };
 
 struct FrameRate {
@@ -96,6 +97,8 @@ private:
 	void *m_pUserData = nullptr;
 
 	MF_COLOR_FORMAT m_fmt = MF_COLOR_FORMAT_UNKNOWN;
+	MF_VIDEO_FORMAT m_videoFormat = MF_VIDEO_FORMAT_UNKNOWN;
+	bool m_fullRange = false;
 	UINT32 m_uiWidth = 0;
 	UINT32 m_uiHeight = 0;
 	LONG m_lDefaultStride = 0;
@@ -117,7 +120,7 @@ private:
 					    UINT32 uiFpsD, IMFMediaType **ppMatchingType);
 
 	HRESULT FindMatchingNativeMediaType(DWORD dwPhyStrmIndex, UINT32 uiWidth, UINT32 uiHeight, LONGLONG llInterval,
-					    IMFMediaType **ppMatchingType);
+					    MF_VIDEO_FORMAT videoFormat, IMFMediaType **ppMatchingType);
 
 	HRESULT GetMepSetting(MepSetting &setting);
 	HRESULT SetMepSetting(MepSetting &setting);
@@ -125,7 +128,11 @@ private:
 	HRESULT SaveSettingsToDefault();
 
 	HRESULT FillSegMask(IMFSample *pSample);
-	HRESULT FillAlphaWithSegMask(DWORD *pData);
+	HRESULT FillAlphaWithSegMask(BYTE *pbScanline0, LONG lStride);
+
+	bool SupportsBackgroundSegmentation();
+	bool GetFramePlanes(BYTE *pbScanline0, LONG lStride, BYTE *pbBufferStart, DWORD cbBufferLength,
+			    MF_VideoFrame &frame);
 
 public:
 	PhysicalCamera() = default;
@@ -165,7 +172,9 @@ public:
 	// If llInterval is 0, set the camera to use the max FPS.
 	// Otherwise, set camera with matching FPS.
 	HRESULT SetOutputResolution(DWORD dwPhyStrmIndex, UINT32 uiWidth, UINT32 uiHeight, LONGLONG llInterval,
-				    MF_COLOR_FORMAT fmt);
+				    MF_VIDEO_FORMAT videoFormat, MF_COLOR_FORMAT fmt);
+
+	MF_VIDEO_FORMAT GetVideoFormat() const { return m_videoFormat; }
 
 	HRESULT GetCurrentStreamInformation(DWORD dwPhyStrmIndex, StreamInformation &strmInfo);
 

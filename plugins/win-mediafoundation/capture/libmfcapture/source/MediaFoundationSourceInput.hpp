@@ -81,13 +81,13 @@ public:
 	bool deactivateWhenNotShowing = false;
 	bool flip = false;
 	bool active = false;
-	bool autorotation = true;
 	bool firstframe = true;
-	bool hw_decode = true;
 
 	MediaFoundationVideoConfig videoConfig;
 
 	obs_source_frame2 frame;
+	enum video_colorspace colorSpace = VIDEO_CS_DEFAULT;
+	enum video_range_type rangeSetting = VIDEO_RANGE_DEFAULT;
 
 	WinHandle semaphore;
 	WinHandle activated_event;
@@ -142,8 +142,8 @@ public:
 
 	void MediaFoundationSourceLoop();
 
-	static void OnVideoDataStatic(void *pData, int Size, long long llTimestamp, void *pUserData);
-	void OnVideoData(void *pData, int Size, long long llTimestamp);
+	static void OnVideoDataStatic(const MF_VideoFrame *mfFrame, long long llTimestamp, void *pUserData);
+	void OnVideoData(const MF_VideoFrame *mfFrame, long long llTimestamp);
 };
 
 class PropertiesData {

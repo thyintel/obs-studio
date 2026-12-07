@@ -74,7 +74,7 @@ public:
 	}
 
 	static void EnumerateStreamCapabilitiesCallback(UINT32 Width, UINT32 Height, UINT32 FpsN, UINT32 FpsD,
-							void *pUserData)
+							MF_VIDEO_FORMAT Format, void *pUserData)
 	{
 		MediaFoundationVideoDevice *vd = (MediaFoundationVideoDevice *)pUserData;
 		MediaFoundationVideoInfo vInfo;
@@ -86,6 +86,7 @@ public:
 		vInfo.granularityCY = 1;
 		vInfo.minInterval = 10000000ll * FpsD / FpsN;
 		vInfo.maxInterval = vInfo.minInterval;
+		vInfo.format = Format;
 		vd->caps.push_back(vInfo);
 	}
 
