@@ -235,6 +235,9 @@ void MediaFoundationSourceInput::OnVideoData(const MF_VideoFrame *mfFrame, long 
 							    frame.color_range_min, frame.color_range_max)) {
 			blog(LOG_ERROR, "Failed to get video format parameters for video format %u", format);
 		}
+
+		blog(LOG_INFO, "[MediaFoundation Device: '%s'] frames: %s, %s range, %s", obs_source_get_name(source),
+		     get_video_format_name(format), get_video_range_name(format, range), get_video_colorspace_name(cs));
 	}
 
 	frame.timestamp = static_cast<uint64_t>(llTimestamp * 100);
@@ -302,6 +305,7 @@ bool MediaFoundationSourceInput::UpdateVideoConfig(obs_data_t *settings)
 	int resType = static_cast<int>(obs_data_get_int(settings, MFCapture::kResType.data()));
 	MFCapture::FrameSize size = {0};
 	long long interval = 0;
+	MF_VIDEO_FORMAT format = MF_VIDEO_FORMAT_ANY;
 
 	if (resType == MFCapture::ResTypeCustom) {
 		std::string resolution = obs_data_get_string(settings, MFCapture::kResolution.data());
@@ -315,12 +319,20 @@ bool MediaFoundationSourceInput::UpdateVideoConfig(obs_data_t *settings)
 			interval = GetOBSFPS();
 		}
 
+		format = static_cast<MF_VIDEO_FORMAT>(obs_data_get_int(settings, MFCapture::kVideoFormat.data()));
+
 		long long best_interval = std::numeric_limits<long long>::max();
 		for (const MediaFoundationVideoInfo &cap : dev.caps) {
-			if (ResolutionAvailable(cap, size)) {
+			if (ResolutionAvailable(cap, size) && VideoFormatAvailable(cap, format)) {
 				SelectClosestFrameRate(interval, best_interval, cap);
 			}
 		}
+
+		if (best_interval == std::numeric_limits<long long>::max()) {
+			blog(LOG_WARNING, "%s: Video format match failed", obs_source_get_name(source));
+			return false;
+		}
+
 		interval = best_interval;
 	}
 
@@ -348,8 +360,7 @@ bool MediaFoundationSourceInput::UpdateVideoConfig(obs_data_t *settings)
 			}
 		}
 		if (SUCCEEDED(hr)) {
-			hr = MF_SetOutputResolution(mfcaptureDevice, w, h, interval,
-						    MF_COLOR_FORMAT::MF_COLOR_FORMAT_NATIVE);
+			hr = MF_SetOutputResolution(mfcaptureDevice, w, h, interval, format, MF_COLOR_FORMAT_NATIVE);
 			videoConfig.cx = w;
 			videoConfig.cyAbs = h;
 			videoConfig.frameInterval = interval;
@@ -359,6 +370,8 @@ bool MediaFoundationSourceInput::UpdateVideoConfig(obs_data_t *settings)
 			return false;
 		}
 		if (SUCCEEDED(hr)) {
+			// With "Any", log the format that was picked.
+			MF_GetVideoFormat(mfcaptureDevice, &format);
 			firstframe = true;
 			hr = MF_Start(mfcaptureDevice, OnVideoDataStatic, this);
 		} else {
@@ -380,6 +393,8 @@ bool MediaFoundationSourceInput::UpdateVideoConfig(obs_data_t *settings)
 
 	SetupBuffering(settings);
 
+	DStr formatName = GetVideoFormatName(format);
+
 	blog(LOG_INFO, "---------------------------------");
 	blog(LOG_INFO,
 	     "[MediaFoundation Device: '%s'] settings updated:\n"
@@ -388,9 +403,10 @@ bool MediaFoundationSourceInput::UpdateVideoConfig(obs_data_t *settings)
 	     "\tresolution: %dx%d\n"
 	     "\tflip: %d\n"
 	     "\tfps: %0.2f (interval: %lld)\n"
+	     "\tformat: %s\n"
 	     "\tbuffering: %s",
 	     obs_source_get_name(source), (const char *)name_utf8, (const char *)path_utf8, videoConfig.cx,
-	     videoConfig.cyAbs, (int)videoConfig.cyFlip, fps, videoConfig.frameInterval,
+	     videoConfig.cyAbs, (int)videoConfig.cyFlip, fps, videoConfig.frameInterval, formatName->array,
 	     obs_source_async_unbuffered(source) ? "disabled" : "enabled");
 
 	return true;

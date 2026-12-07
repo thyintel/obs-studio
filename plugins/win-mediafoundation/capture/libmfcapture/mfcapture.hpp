@@ -71,6 +71,24 @@ enum MF_COLOR_FORMAT {
 	MF_COLOR_FORMAT_NATIVE,
 };
 
+// Native device formats. The values are saved in the source settings, so only append.
+enum MF_VIDEO_FORMAT {
+	MF_VIDEO_FORMAT_ANY,
+	MF_VIDEO_FORMAT_UNKNOWN,
+	MF_VIDEO_FORMAT_NV12,
+	MF_VIDEO_FORMAT_YUY2,
+	MF_VIDEO_FORMAT_I420,
+	MF_VIDEO_FORMAT_P010,
+	MF_VIDEO_FORMAT_XRGB,
+	MF_VIDEO_FORMAT_ARGB,
+	MF_VIDEO_FORMAT_MJPEG,
+	MF_VIDEO_FORMAT_H264,
+
+	// Flag for formats that Windows decodes from a compressed format when the camera is shared
+	// through Frame Server, for example MF_VIDEO_FORMAT_NV12 | MF_VIDEO_FORMAT_DECODED.
+	MF_VIDEO_FORMAT_DECODED = 0x100,
+};
+
 struct MF_VideoFrame {
 	BYTE *data[4];
 	UINT32 linesize[4];
@@ -85,7 +103,7 @@ typedef HANDLE CAPTURE_DEVICE_HANDLE;
 typedef void (*MF_VideoDataCallback)(const struct MF_VideoFrame *frame, long long llTimestamp, void *pUserData);
 typedef void (*MF_EnumerateCameraCallback)(const wchar_t *Name, const wchar_t *DevId, void *pUserData);
 typedef void (*MF_EnumerateStreamCapabilitiesCallback)(UINT32 Width, UINT32 Height, UINT32 FpsN, UINT32 FpsD,
-						       void *pUserData);
+						       MF_VIDEO_FORMAT Format, void *pUserData);
 
 MFCAPTURE_EXPORTS HRESULT MF_EnumerateCameras(MF_EnumerateCameraCallback cb, void *pUserData);
 
@@ -100,8 +118,12 @@ MFCAPTURE_EXPORTS HRESULT MF_EnumerateStreamCapabilities(CAPTURE_DEVICE_HANDLE d
 
 // If llInterval is 0, set the camera to use the max FPS.
 // Otherwise, set camera with matching FPS.
+// With MF_VIDEO_FORMAT_ANY, the best native format for the resolution and FPS is used.
 MFCAPTURE_EXPORTS HRESULT MF_SetOutputResolution(CAPTURE_DEVICE_HANDLE deviceHandle, UINT32 uiWidth, UINT32 uiHeight,
-						 LONGLONG llInterval, MF_COLOR_FORMAT fmt);
+						 LONGLONG llInterval, MF_VIDEO_FORMAT videoFormat, MF_COLOR_FORMAT fmt);
+
+// Native format selected by MF_SetOutputResolution.
+MFCAPTURE_EXPORTS HRESULT MF_GetVideoFormat(CAPTURE_DEVICE_HANDLE deviceHandle, MF_VIDEO_FORMAT *videoFormat);
 
 // LONGLONG llInterval = 10000000ll * uiFpsD / uiFpsN;
 MFCAPTURE_EXPORTS HRESULT MF_GetOutputResolution(CAPTURE_DEVICE_HANDLE deviceHandle, UINT32 *uiWidth, UINT32 *uiHeight,

@@ -76,6 +76,7 @@ inline constexpr std::string_view kVideoDeviceId = "video_device_id";
 inline constexpr std::string_view kResType = "res_type";
 inline constexpr std::string_view kResolution = "resolution";
 inline constexpr std::string_view kFrameInterval = "frame_interval";
+inline constexpr std::string_view kVideoFormat = "video_format";
 inline constexpr std::string_view kLastVideoDevId = "last_video_device_id";
 inline constexpr std::string_view kLastResolution = "last_resolution";
 inline constexpr std::string_view kBufferingVal = "buffering";
@@ -121,6 +122,7 @@ struct MediaFoundationVideoInfo {
 	int granularityCY;
 	long long minInterval;
 	long long maxInterval;
+	MF_VIDEO_FORMAT format;
 };
 
 struct MediaFoundationDeviceId {
@@ -166,3 +168,5 @@ void SelectClosestFrameRate(long long interval, long long &best_match, const Med
 bool ConvertRes(MFCapture::FrameSize &size, const char *res);
 bool ResolutionAvailable(const MediaFoundationVideoInfo &cap, MFCapture::FrameSize size);
 bool FrameRateAvailable(const MediaFoundationVideoInfo &cap, long long interval);
+bool VideoFormatAvailable(const MediaFoundationVideoInfo &cap, MF_VIDEO_FORMAT format);
+DStr GetVideoFormatName(MF_VIDEO_FORMAT format);

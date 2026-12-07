@@ -268,6 +268,7 @@ HRESULT PhysicalCamera::Stop()
 		m_uiHeight = 0;
 		m_lDefaultStride = 0;
 		m_fmt = MF_COLOR_FORMAT_UNKNOWN;
+		m_videoFormat = MF_VIDEO_FORMAT_UNKNOWN;
 		m_fullRange = false;
 
 		if (m_pSegMaskBuf) {
@@ -715,12 +716,55 @@ HRESULT CheckCompressedMediaType(IMFMediaTypeHandler *pPhyHandler, bool &bHasMjp
 }
 
 namespace {
-// Frame Server marks NV12 types it decodes from MJPG itself. This attribute is not in the SDK headers.
+// Frame Server marks types it decodes itself, like NV12 from MJPG. This attribute is not in the SDK headers.
 const GUID MF_MT_FSSourceTypeDecoded = {0xea031a62, 0x8bbb, 0x43c5, {0xb5, 0xc4, 0x57, 0x2d, 0x2d, 0x23, 0x1c, 0x18}};
 
 bool IsFrameServerDecoded(IMFMediaType *pType)
 {
 	return MFGetAttributeUINT32(pType, MF_MT_FSSourceTypeDecoded, FALSE) != FALSE;
+}
+
+MF_VIDEO_FORMAT SubtypeToVideoFormat(const GUID &subType)
+{
+	if (subType == MFVideoFormat_NV12) {
+		return MF_VIDEO_FORMAT_NV12;
+	}
+	if (subType == MFVideoFormat_YUY2) {
+		return MF_VIDEO_FORMAT_YUY2;
+	}
+	if (subType == MFVideoFormat_I420) {
+		return MF_VIDEO_FORMAT_I420;
+	}
+	if (subType == MFVideoFormat_P010) {
+		return MF_VIDEO_FORMAT_P010;
+	}
+	if (subType == MFVideoFormat_RGB32) {
+		return MF_VIDEO_FORMAT_XRGB;
+	}
+	if (subType == MFVideoFormat_ARGB32) {
+		return MF_VIDEO_FORMAT_ARGB;
+	}
+	if (subType == MFVideoFormat_MJPG) {
+		return MF_VIDEO_FORMAT_MJPEG;
+	}
+	if (subType == MFVideoFormat_H264) {
+		return MF_VIDEO_FORMAT_H264;
+	}
+	return MF_VIDEO_FORMAT_UNKNOWN;
+}
+
+MF_VIDEO_FORMAT VideoFormatFromType(IMFMediaType *pType)
+{
+	GUID subType = GUID_NULL;
+	if (FAILED(pType->GetGUID(MF_MT_SUBTYPE, &subType))) {
+		return MF_VIDEO_FORMAT_UNKNOWN;
+	}
+
+	MF_VIDEO_FORMAT format = SubtypeToVideoFormat(subType);
+	if (format != MF_VIDEO_FORMAT_UNKNOWN && IsFrameServerDecoded(pType)) {
+		format = static_cast<MF_VIDEO_FORMAT>(format | MF_VIDEO_FORMAT_DECODED);
+	}
+	return format;
 }
 
 // Lower is better. Uncompressed formats first, so OBS gets frames without decoding.
@@ -731,8 +775,11 @@ int SubtypeRank(IMFMediaType *pType)
 		return INT_MAX;
 	}
 
+	if (IsFrameServerDecoded(pType)) {
+		return 4;
+	}
 	if (subType == MFVideoFormat_NV12) {
-		return IsFrameServerDecoded(pType) ? 4 : 0;
+		return 0;
 	}
 	if (subType == MFVideoFormat_YUY2) {
 		return 1;
@@ -760,11 +807,13 @@ HRESULT PhysicalCamera::FindMatchingNativeMediaType(DWORD dwPhyStrmIndex, UINT32
 						    UINT32 uiFpsN, UINT32 uiFpsD, IMFMediaType **ppMatchingType)
 {
 	LONGLONG llInterval = 10000000ll * uiFpsD / uiFpsN;
-	return FindMatchingNativeMediaType(dwPhyStrmIndex, uiWidth, uiHeight, llInterval, ppMatchingType);
+	return FindMatchingNativeMediaType(dwPhyStrmIndex, uiWidth, uiHeight, llInterval, MF_VIDEO_FORMAT_ANY,
+					   ppMatchingType);
 }
 
 HRESULT PhysicalCamera::FindMatchingNativeMediaType(DWORD dwPhyStrmIndex, UINT32 uiWidth, UINT32 uiHeight,
-						    LONGLONG llInterval, IMFMediaType **ppMatchingType)
+						    LONGLONG llInterval, MF_VIDEO_FORMAT videoFormat,
+						    IMFMediaType **ppMatchingType)
 {
 	printf("%s, Begin\n", __FUNCSIG__);
 	HRESULT hr = S_OK;
@@ -809,7 +858,10 @@ HRESULT PhysicalCamera::FindMatchingNativeMediaType(DWORD dwPhyStrmIndex, UINT32
 		RETURN_IF_FAILED(
 			MFGetAttributeSize(spPhyType.get(), MF_MT_FRAME_SIZE, &frameSize.width, &frameSize.height));
 
-		if (frameSize.width == uiWidth && frameSize.height == uiHeight) {
+		bool formatMatches = videoFormat == MF_VIDEO_FORMAT_ANY ||
+				     VideoFormatFromType(spPhyType.get()) == videoFormat;
+
+		if (formatMatches && frameSize.width == uiWidth && frameSize.height == uiHeight) {
 			double frameRateValue =
 				static_cast<double>(frameRate.numerator) / static_cast<double>(frameRate.denominator);
 			int rank = SubtypeRank(spPhyType.get());
@@ -890,6 +942,7 @@ PhysicalCamera::GetStreamCapabilities(DWORD dwPhyStrmIndex, std::vector<StreamIn
 
 		StreamInformation cap;
 		cap.guidSubtype = subType;
+		cap.format = VideoFormatFromType(spPhyType.get());
 		cap.uiWidth = frameSize.width;
 		cap.uiHeight = frameSize.height;
 		cap.uiFpsN = frameRate.numerator;
@@ -996,7 +1049,7 @@ bool IsFullRange(IMFMediaType *pNativeType, const GUID &nativeSubtype, MF_COLOR_
 		return false;
 	}
 
-	// JPEG is full range, also when Frame Server decodes it to NV12.
+	// JPEG is full range. Frame Server decodes from MJPG in practice, so treat its output the same way.
 	return nativeSubtype == MFVideoFormat_MJPG || IsFrameServerDecoded(pNativeType);
 }
 } // namespace
@@ -1018,7 +1071,7 @@ HRESULT GetDefaultStride(IMFMediaType *pType, LONG *plStride)
 }
 
 HRESULT PhysicalCamera::SetOutputResolution(DWORD dwPhyStrmIndex, UINT32 uiWidth, UINT32 uiHeight, LONGLONG llInterval,
-					    MF_COLOR_FORMAT fmt)
+					    MF_VIDEO_FORMAT videoFormat, MF_COLOR_FORMAT fmt)
 {
 	printf("%s, Begin\n", __FUNCSIG__);
 	winrt::slim_lock_guard lock(m_Lock);
@@ -1029,7 +1082,8 @@ HRESULT PhysicalCamera::SetOutputResolution(DWORD dwPhyStrmIndex, UINT32 uiWidth
 
 	wil::com_ptr_nothrow<IMFMediaType> spMatchingType = nullptr;
 
-	RETURN_IF_FAILED(FindMatchingNativeMediaType(dwPhyStrmIndex, uiWidth, uiHeight, llInterval, &spMatchingType));
+	RETURN_IF_FAILED(FindMatchingNativeMediaType(dwPhyStrmIndex, uiWidth, uiHeight, llInterval, videoFormat,
+						     &spMatchingType));
 
 	GUID nativeSubtype = GUID_NULL;
 	RETURN_IF_FAILED(spMatchingType->GetGUID(MF_MT_SUBTYPE, &nativeSubtype));
@@ -1059,6 +1113,7 @@ HRESULT PhysicalCamera::SetOutputResolution(DWORD dwPhyStrmIndex, UINT32 uiWidth
 	m_uiWidth = uiWidth;
 	m_uiHeight = uiHeight;
 	m_fmt = fmt;
+	m_videoFormat = VideoFormatFromType(spMatchingType.get());
 
 	printf("%s, End\n", __FUNCSIG__);
 	return S_OK;
