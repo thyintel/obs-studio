@@ -853,11 +853,26 @@ obs_properties_t *GetMediaFoundationSourceProperties(void *obj)
 
 	obs_property_set_modified_callback(p, DeviceIntervalChanged);
 
+	p = obs_properties_add_list(ppts, MFCapture::kColorSpace.data(), TEXT_COLOR_SPACE, OBS_COMBO_TYPE_LIST,
+				    OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(p, TEXT_COLOR_DEFAULT, "default");
+	obs_property_list_add_string(p, TEXT_COLOR_709, "709");
+	obs_property_list_add_string(p, TEXT_COLOR_601, "601");
+	obs_property_list_add_string(p, TEXT_COLOR_2100PQ, "2100PQ");
+	obs_property_list_add_string(p, TEXT_COLOR_2100HLG, "2100HLG");
+
 	p = obs_properties_add_list(ppts, MFCapture::kColorRange.data(), TEXT_COLOR_RANGE, OBS_COMBO_TYPE_LIST,
 				    OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(p, TEXT_RANGE_DEFAULT, "default");
 	obs_property_list_add_string(p, TEXT_RANGE_PARTIAL, "partial");
 	obs_property_list_add_string(p, TEXT_RANGE_FULL, "full");
+
+	p = obs_properties_add_list(ppts, MFCapture::kBufferingVal.data(), TEXT_BUFFERING, OBS_COMBO_TYPE_LIST,
+				    OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(p, TEXT_BUFFERING_AUTO, static_cast<int64_t>(MFCapture::BufferingType::Auto));
+	obs_property_list_add_int(p, TEXT_BUFFERING_ON, static_cast<int64_t>(MFCapture::BufferingType::On));
+	obs_property_list_add_int(p, TEXT_BUFFERING_OFF, static_cast<int64_t>(MFCapture::BufferingType::Off));
+	obs_property_set_long_description(p, obs_module_text("Buffering.ToolTip"));
 
 	obs_properties_add_bool(ppts, MFCapture::kFlipImage.data(), TEXT_FLIP_IMAGE);
 
