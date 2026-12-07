@@ -63,7 +63,6 @@ SOFTWARE
 #define TEXT_BUFFERING_ON obs_module_text("Buffering.Enable")
 #define TEXT_BUFFERING_OFF obs_module_text("Buffering.Disable")
 #define TEXT_FLIP_IMAGE obs_module_text("FlipVertically")
-#define TEXT_AUTOROTATION obs_module_text("Autorotation")
 #define TEXT_ACTIVATE obs_module_text("Activate")
 #define TEXT_DEACTIVATE obs_module_text("Deactivate")
 #define TEXT_COLOR_SPACE obs_module_text("ColorSpace")
@@ -278,7 +277,6 @@ void GetMediaFoundationSourceDefaults(obs_data_t *settings)
 	obs_data_set_default_bool(settings, "active", true);
 	obs_data_set_default_string(settings, MFCapture::kColorSpace.data(), "default");
 	obs_data_set_default_string(settings, MFCapture::kColorRange.data(), "default");
-	obs_data_set_default_bool(settings, MFCapture::kAutoRotation.data(), true);
 }
 
 void InsertResolution(std::vector<Resolution> &resolutions, int cx, int cy)

@@ -81,9 +81,7 @@ public:
 	bool deactivateWhenNotShowing = false;
 	bool flip = false;
 	bool active = false;
-	bool autorotation = true;
 	bool firstframe = true;
-	bool hw_decode = true;
 
 	MediaFoundationVideoConfig videoConfig;
 

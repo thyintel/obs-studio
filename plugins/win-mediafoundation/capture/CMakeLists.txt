@@ -1,6 +1,5 @@
 cmake_minimum_required(VERSION 3.28...3.30)
 
-find_package(FFmpeg REQUIRED avcodec avutil)
 find_package(WIL REQUIRED)
 
 add_library(win-mediafoundation-capture MODULE)
@@ -41,8 +40,6 @@ target_link_libraries(
     OBS::libobs
     OBS::w32-pthreads
     OBS::winrt-headers
-    FFmpeg::avcodec
-    FFmpeg::avutil
     strmiids
     winmm
     dxcore

@@ -282,8 +282,6 @@ bool MediaFoundationSourceInput::UpdateVideoConfig(obs_data_t *settings)
 	std::string video_device_id = obs_data_get_string(settings, MFCapture::kVideoDeviceId.data());
 	deactivateWhenNotShowing = obs_data_get_bool(settings, MFCapture::kDeactivateWns.data());
 	flip = obs_data_get_bool(settings, MFCapture::kFlipImage.data());
-	autorotation = obs_data_get_bool(settings, MFCapture::kAutoRotation.data());
-	hw_decode = obs_data_get_bool(settings, MFCapture::kHwDecode.data());
 
 	MediaFoundationDeviceId id;
 	if (!DecodeDeviceId(id, video_device_id.c_str())) {
@@ -390,11 +388,10 @@ bool MediaFoundationSourceInput::UpdateVideoConfig(obs_data_t *settings)
 	     "\tresolution: %dx%d\n"
 	     "\tflip: %d\n"
 	     "\tfps: %0.2f (interval: %lld)\n"
-	     "\tbuffering: %s\n"
-	     "\thardware decode: %s",
+	     "\tbuffering: %s",
 	     obs_source_get_name(source), (const char *)name_utf8, (const char *)path_utf8, videoConfig.cx,
 	     videoConfig.cyAbs, (int)videoConfig.cyFlip, fps, videoConfig.frameInterval,
-	     obs_source_async_unbuffered(source) ? "disabled" : "enabled", hw_decode ? "enabled" : "disabled");
+	     obs_source_async_unbuffered(source) ? "disabled" : "enabled");
 
 	return true;
 }

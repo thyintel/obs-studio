@@ -83,8 +83,6 @@ inline constexpr std::string_view kFlipImage = "flip_vertically";
 inline constexpr std::string_view kColorSpace = "color_space";
 inline constexpr std::string_view kColorRange = "color_range";
 inline constexpr std::string_view kDeactivateWns = "deactivate_when_not_showing";
-inline constexpr std::string_view kAutoRotation = "autorotation";
-inline constexpr std::string_view kHwDecode = "hw_decode";
 
 inline constexpr long long kFpsHighest = 0LL;
 inline constexpr long long kFpsMatching = -1LL;
