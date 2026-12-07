@@ -297,14 +297,14 @@ HRESULT PhysicalCamera::CreateInstance(PhysicalCamera **ppPhysicalCamera)
 	return S_OK;
 }
 
-void resizeBilinearAlpha(BYTE *mask, int w, int h, DWORD *dest, int w2, int h2)
+void resizeBilinearAlpha(BYTE *mask, int w, int h, BYTE *destScanline0, LONG destStride, int w2, int h2)
 {
 	int A, B, C, D, x, y, index, gray;
 	float x_ratio = ((float)(w - 1)) / w2;
 	float y_ratio = ((float)(h - 1)) / h2;
 	float x_diff, y_diff;
-	int offset = 0;
 	for (int i = 0; i < h2; i++) {
+		DWORD *dest = reinterpret_cast<DWORD *>(destScanline0 + static_cast<ptrdiff_t>(i) * destStride);
 		for (int j = 0; j < w2; j++) {
 			x = (int)(x_ratio * j);
 			y = (int)(y_ratio * i);
@@ -322,9 +322,8 @@ void resizeBilinearAlpha(BYTE *mask, int w, int h, DWORD *dest, int w2, int h2)
 			gray = static_cast<int>(A * (1 - x_diff) * (1 - y_diff) + B * (x_diff) * (1 - y_diff) +
 						C * (y_diff) * (1 - x_diff) + D * (x_diff * y_diff));
 
-			BYTE *destbyte = reinterpret_cast<BYTE *>(&dest[offset]);
+			BYTE *destbyte = reinterpret_cast<BYTE *>(&dest[j]);
 			destbyte[3] = gray;
-			offset++;
 		}
 	}
 }
@@ -360,10 +359,24 @@ HRESULT PhysicalCamera::FillSegMask(IMFSample *pSample)
 	RETURN_IF_FAILED(spMetadataAttri->GetBlob(MF_CAPTURE_METADATA_FRAME_BACKGROUND_MASK, m_pSegMaskBuf, cbBlobSize,
 						  &cbBlobSizeReal));
 
+	// The mask resolution comes from the driver. Check it against the blob, and resizeBilinearAlpha
+	// needs at least 2x2.
+	const size_t cbHeader = offsetof(KSCAMERA_METADATA_BACKGROUNDSEGMENTATIONMASK, MaskData);
+	if (cbBlobSizeReal < cbHeader) {
+		return E_UNEXPECTED;
+	}
+
+	auto *mask = reinterpret_cast<KSCAMERA_METADATA_BACKGROUNDSEGMENTATIONMASK *>(m_pSegMaskBuf);
+	LONG cx = mask->MaskResolution.cx;
+	LONG cy = mask->MaskResolution.cy;
+	if (cx < 2 || cy < 2 || static_cast<UINT64>(cx) * cy > cbBlobSizeReal - cbHeader) {
+		return E_UNEXPECTED;
+	}
+
 	return S_OK;
 }
 
-HRESULT PhysicalCamera::FillAlphaWithSegMask(DWORD *pData)
+HRESULT PhysicalCamera::FillAlphaWithSegMask(BYTE *pbScanline0, LONG lStride)
 {
 	KSCAMERA_METADATA_BACKGROUNDSEGMENTATIONMASK *mask =
 		(KSCAMERA_METADATA_BACKGROUNDSEGMENTATIONMASK *)m_pSegMaskBuf;
@@ -372,8 +385,8 @@ HRESULT PhysicalCamera::FillAlphaWithSegMask(DWORD *pData)
 		return E_FAIL;
 	}
 
-	resizeBilinearAlpha(mask->MaskData, mask->MaskResolution.cx, mask->MaskResolution.cy, pData, m_uiWidth,
-			    m_uiHeight);
+	resizeBilinearAlpha(mask->MaskData, mask->MaskResolution.cx, mask->MaskResolution.cy, pbScanline0, lStride,
+			    m_uiWidth, m_uiHeight);
 
 	return S_OK;
 }
@@ -396,7 +409,9 @@ HRESULT PhysicalCamera::OnReadSample(HRESULT hrStatus, DWORD dwPhyStrmIndex, DWO
 			printf("#");
 		}
 
-		if (pSample && m_cbVideoData && m_uiWidth && m_uiHeight) {
+		bool isRgb = m_fmt == MF_COLOR_FORMAT_ARGB || m_fmt == MF_COLOR_FORMAT_XRGB;
+
+		if (pSample && m_cbVideoData && m_uiWidth && m_uiHeight && isRgb) {
 
 			wil::com_ptr_nothrow<IMFMediaBuffer> spBuffer = nullptr;
 			RETURN_IF_FAILED(pSample->GetBufferByIndex(0, &spBuffer));
@@ -404,24 +419,36 @@ HRESULT PhysicalCamera::OnReadSample(HRESULT hrStatus, DWORD dwPhyStrmIndex, DWO
 			VideoBufferLock buffer(spBuffer.get());
 
 			LONG lStride = 0;
-			BYTE *pbScanline0 = NULL;
+			BYTE *pbScanline0 = nullptr;
+			BYTE *pbBufferStart = nullptr;
+			DWORD cbBufferLength = 0;
 
-			BYTE *pBufferOut = nullptr;
-			RETURN_IF_FAILED(buffer.LockBuffer(m_lDefaultStride, m_uiHeight, &pbScanline0, &lStride));
+			RETURN_IF_FAILED(buffer.LockBuffer(m_lDefaultStride, m_uiHeight, &pbScanline0, &lStride,
+							   &pbBufferStart, &cbBufferLength));
 
-			pBufferOut = pbScanline0;
-
-			int bufSize = 0;
-			if (m_fmt == MF_COLOR_FORMAT_NV12) {
-				bufSize = m_uiWidth * m_uiHeight * 3 / 2;
-			} else if (m_fmt == MF_COLOR_FORMAT_ARGB || m_fmt == MF_COLOR_FORMAT_XRGB) {
-				bufSize = m_uiWidth * m_uiHeight * 4;
-				if (bHasMask && m_transparent) {
-					FillAlphaWithSegMask((DWORD *)pBufferOut);
-				}
+			// Bottom-up RGB has a negative stride and scan line 0 at the end of the buffer.
+			// OBS takes a positive linesize, so pass the lowest row and flip instead.
+			INT64 linesize = abs(static_cast<INT64>(lStride));
+			INT64 dataOffset = pbScanline0 - pbBufferStart;
+			if (lStride < 0) {
+				dataOffset -= linesize * (m_uiHeight - 1);
 			}
 
-			m_cbVideoData(pBufferOut, bufSize, llTimestamp, m_pUserData);
+			if (linesize >= static_cast<INT64>(m_uiWidth) * 4 && dataOffset >= 0 &&
+			    dataOffset + linesize * m_uiHeight <= static_cast<INT64>(cbBufferLength)) {
+				if (bHasMask && m_transparent) {
+					FillAlphaWithSegMask(pbScanline0, lStride);
+				}
+
+				MF_VideoFrame frame = {};
+				frame.data = pbBufferStart + dataOffset;
+				frame.linesize = static_cast<UINT32>(linesize);
+				frame.width = m_uiWidth;
+				frame.height = m_uiHeight;
+				frame.flip = lStride < 0;
+
+				m_cbVideoData(&frame, llTimestamp, m_pUserData);
+			}
 		}
 	}
 

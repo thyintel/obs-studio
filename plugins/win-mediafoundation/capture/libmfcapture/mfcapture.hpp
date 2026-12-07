@@ -66,8 +66,16 @@ enum MF_COLOR_FORMAT {
 	MF_COLOR_FORMAT_XRGB,
 };
 
+struct MF_VideoFrame {
+	BYTE *data;
+	UINT32 linesize;
+	UINT32 width;
+	UINT32 height;
+	bool flip;
+};
+
 typedef HANDLE CAPTURE_DEVICE_HANDLE;
-typedef void (*MF_VideoDataCallback)(void *pData, int Size, long long llTimestamp, void *pUserData);
+typedef void (*MF_VideoDataCallback)(const struct MF_VideoFrame *frame, long long llTimestamp, void *pUserData);
 typedef void (*MF_EnumerateCameraCallback)(const wchar_t *Name, const wchar_t *DevId, void *pUserData);
 typedef void (*MF_EnumerateStreamCapabilitiesCallback)(UINT32 Width, UINT32 Height, UINT32 FpsN, UINT32 FpsD,
 						       void *pUserData);
